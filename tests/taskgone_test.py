@@ -51,7 +51,7 @@ CALLS = []
 
 def fake_post(path, payload, timeout=None, method="POST", retries=1):
     CALLS.append(path)
-    tid = path.rsplit("/", 1)[-1]
+    tid = path.split("?")[0].rsplit("/", 1)[-1]
     if tid == "dead":                       # 40401 as an HTTP 404
         e = requests.HTTPError("404 Client Error")
         e.response = _Resp(404)
