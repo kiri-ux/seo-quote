@@ -15239,6 +15239,46 @@ def _is_client_domain(item_dom, client_dom):
     return bool(a and b) and (a == b or a.endswith("." + b))
 
 
+class SerpUnreadable(RuntimeError):
+    """The SERP came back, but Google had wrapped its links so the sites on it
+    could not be read. Not a keyword the client fails to rank for."""
+
+
+def _host_of(text):
+    """The host at the front of a URL or a breadcrumb ("https://www.x.com › a"),
+    lowercased and without www. Empty when the text is not a site (Reddit and
+    YouTube breadcrumbs can read "230+ comments")."""
+    t = str(text or "").strip()
+    if not t:
+        return ""
+    t = re.sub(r"^[a-z][a-z0-9+.-]*://", "", t, flags=re.I)
+    t = re.split(r"[\s/›»?#]", t, maxsplit=1)[0].strip().lower().rstrip(".")
+    if t.startswith("www."):
+        t = t[4:]
+    if ":" in t:
+        t = t.split(":", 1)[0]
+    return t if re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", t) else ""
+
+
+def _is_goto(it):
+    """Google started wrapping result links in google.com/goto?url=<token> on
+    2026-10-30. DataForSEO then reports domain "google.com" for every organic
+    result, so every client read as "Not Found" and every rival as google.com."""
+    d = (it.get("domain") or "").lower().replace("www.", "")
+    u = str(it.get("url") or "").lower()
+    return "google.com/goto" in u or (d == "google.com" and "/goto" in u)
+
+
+def _serp_item_domain(it):
+    """The real site behind one organic result, or "" when it cannot be read.
+    A goto-wrapped result falls back to its breadcrumb, which still names the
+    site; the token in the link cannot be decoded locally."""
+    if _is_goto(it):
+        h = _host_of(it.get("breadcrumb"))
+        return "" if (not h or h == "google.com") else h
+    return (it.get("domain") or "").lower().replace("www.", "")
+
+
 def _serp_parse_items(items, domain_dom, brand, top_n=None):
     """Shared SERP parsing for live + task modes: first organic position for
     the client domain, People-Also-Ask questions (brand-mention filtered), and
@@ -15254,10 +15294,15 @@ def _serp_parse_items(items, domain_dom, brand, top_n=None):
     """
     top_n = int(top_n or CFG.get("serp_competitor_depth", 10))
     pos, paa, doms = None, [], []
+    n_org = n_blind = 0
     for it in items or []:
         if it.get("type") == "organic":
-            d = (it.get("domain") or "").lower().replace("www.", "")
-            if _is_client_domain(it.get("domain"), domain_dom):
+            n_org += 1
+            d = _serp_item_domain(it)
+            if not d:
+                n_blind += 1
+                continue
+            if _is_client_domain(d, domain_dom):
                 # ORGANIC POSITION, not absolute: rank_absolute counts every ad,
                 # map pack and box above it, which no rank report a client
                 # reads does. (2026-10-14)
@@ -15270,6 +15315,14 @@ def _serp_parse_items(items, domain_dom, brand, top_n=None):
                 q = el.get("title")
                 if q and (brand or "").lower() not in q.lower():
                     paa.append(q)
+    # A PAGE WE COULD NOT READ IS NOT A CLIENT WHO DOES NOT RANK. When the
+    # client was not found and a large share of the results hid their site,
+    # "Not Found" would be a guess -- and it drives the zero-ranking uplift and
+    # the AI Search %. Raise so the row reads unmeasured instead. (2026-11-30)
+    if (pos is None and n_blind
+            and n_blind >= n_org * float(CFG.get("serp_blind_share_max", 0.2))):
+        raise SerpUnreadable(f"Google hid {n_blind} of {n_org} result links "
+                             "(goto redirects), so the rank could not be read")
     return pos, paa, doms
 
 
@@ -15311,7 +15364,9 @@ def api_rankings_submit():
         return rank_location([named], state, False) if named else loc
 
     payload = [{"keyword": kw, "location_name": _loc_for(kw), "language_code": "en",
-                "depth": depth, "priority": 2, "tag": kw[:255]} for kw in kws]
+                "depth": depth, "priority": 2, "tag": kw[:255],
+                # High priority leaves goto links unresolved unless asked.
+                "resolve_goto_urls": True} for kw in kws]
     try:
         data = dfs_post("/serp/google/organic/task_post", payload, timeout=25)
     except Exception as e:
@@ -15369,7 +15424,8 @@ def api_rankings_collect():
         #
         # Gone is permanent, so it is answered once. (2026-09-04, Kiri)
         try:
-            data = dfs_post(f"/serp/google/organic/task_get/regular/{t['task_id']}",
+            data = dfs_post(f"/serp/google/organic/task_get/regular/{t['task_id']}"
+                            "?resolve_goto_urls=true",
                             None, timeout=12, method="GET")
         except requests.HTTPError as e:
             _code = getattr(getattr(e, "response", None), "status_code", None)
@@ -15380,7 +15436,10 @@ def api_rankings_collect():
         sc = task0.get("status_code")
         if sc == 20000:
             res = (task0.get("result") or [{}])[0]
-            pos, qs, doms = _serp_parse_items(res.get("items") or [], dom, brand)
+            try:
+                pos, qs, doms = _serp_parse_items(res.get("items") or [], dom, brand)
+            except SerpUnreadable:
+                return ("error", None, [], [])
             return ("done", pos, qs, doms)
         if sc in (40601, 40602, 40100):      # queued / in progress
             return ("pending", None, [], [])
@@ -16165,7 +16224,9 @@ def serp_top_domains(kw, loc, client_dom="", top_n=5, deadline=None):
     for it in items:
         if it.get("type") != "organic":
             continue
-        d = (it.get("domain") or "").lower().replace("www.", "")
+        d = _serp_item_domain(it)
+        if not d:
+            continue
         if _is_client_domain(d, client_dom) and client_pos is None:
             client_pos = it.get("rank_group") or it.get("rank_absolute")
         if d and d not in doms and len(doms) < top_n:
