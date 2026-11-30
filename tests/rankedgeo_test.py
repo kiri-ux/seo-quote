@@ -58,8 +58,8 @@ check("a city in the name is not the name",
       app.names_brand_word("denver dentist", "Denver Dental Group",
                            "denverdentalgroup.com", ["dental"]), False)
 
-ROWS = ["knoxville roofing company", "roofing company knoxville", "roofer in knoxville tn",
-        "roofing maryville", "valor restoration", "roofing contractor"]
+ROWS = ["knoxville roof repair", "roof repair knoxville", "roof inspection in knoxville tn",
+        "roofing maryville", "valor restoration", "metal roofing"]
 app.fetch_ranked_keywords = lambda dom, markets, state, lim=None: [
     dict(zip(("term", "bare", "elsewhere"), (t,) + app.ranked_term_geo(t, markets, state)),
          position=5, volume=50, url="") for t in ROWS]
@@ -69,9 +69,25 @@ got = c.post("/api/ranked_keywords", json={
     "domain": "https://roofingbyvalor.com/", "brand": "Valor Roofing",
     "seeds": ["roofing", "asphalt roofs"], "geo_values": M}).get_json()
 check("only clean services come back", [k["bare"] for k in got["keywords"]],
-      ["roofing company", "roofer", "roofing contractor"])
+      ["roof repair", "roof inspection", "metal roofing"])
 check("other town reported", got["other_markets"], ["maryville"])
 check("sister name reported", "valor restoration" in got["brand_terms"], True)
+
+# ---- one-word seed is the category (2026-11-30) ----
+S2 = ["roofing", "asphalt roofs"]
+kept, _ = app.fold_proposals(["roof inspection", "roof installation", "roofing company",
+                              "roofer"], seeds=S2)
+check("roof services survive a bare 'roofing' seed", kept,
+      ["roof inspection", "roof installation"])
+kept, _ = app.fold_proposals(["boys ski jackets", "ski pants"], seeds=["ski jackets"])
+check("two-word seed still covers its qualifiers", kept, ["ski pants"])
+ROWS[:] = ["roofing company", "roof repair", "roofers", "best roofing companies",
+           "premium shingles"]
+got = c.post("/api/ranked_keywords", json={
+    "domain": "https://roofingbyvalor.com/", "brand": "Valor Roofing",
+    "seeds": S2, "geo_values": M}).get_json()
+check("roofing by another name is one chip, not four", [k["bare"] for k in got["keywords"]],
+      ["roof repair", "premium shingles"])
 
 w = app.widen_offer([{"kw": "knoxville roofing company", "vol": 390},
                      {"kw": "roofing near me", "vol": 720},

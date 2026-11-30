@@ -6463,7 +6463,14 @@ def fold_proposals(terms, seeds=None, markets=None, state="", limit=None,
             # Same exemption on the already-covered branch: an abbreviation
             # sitting inside a longer seed is not "already covered" by it.
             pass
-        elif any(k == h or k <= h or h <= k for h in have):
+        # A ONE-WORD SEED IS THE CATEGORY, NOT A SERVICE THAT COVERS ITS OWN
+        # QUALIFIERS. "roofing" keys to {roof}, a subset of every roof service,
+        # so Valor Roofing's Expand folded roof inspection, roof installation,
+        # roof leak repair and roof estimate away as "already covered" and came
+        # back with nothing. Narrower-than-the-seed folding needs a seed of two
+        # or more tokens ("ski jackets" still takes "boys ski jackets").
+        # (2026-11-30, Kiri)
+        elif any(k == h or k <= h or (h <= k and len(h) >= 2) for h in have):
             folded.append(t)
             continue
         hit = next((g for g in groups if k == g or k <= g or g <= k), None)
@@ -19566,6 +19573,17 @@ def api_ranked_keywords():
     if _famdrop:
         _keepset = set(_kept)
         fresh = [r for r in fresh if r["bare"] in _keepset]
+    # ONE SERVICE, ONE CHIP. Valor ranks for "roofing company", "roofer",
+    # "roofers", "roofing contractor" and "best roofing companies" -- all the
+    # seed "roofing" by another name. They took five Expand slots and the build
+    # folded them back into one service, so the list stalled at 13 terms.
+    # Same fold the other two sources use. (2026-11-30, Kiri)
+    _rk, _rfold = fold_proposals([r["bare"] for r in fresh],
+                                 seeds=(d.get("seeds") or []),
+                                 markets=markets, state=state)
+    if _rfold:
+        _rset = set(_rk)
+        fresh = [r for r in fresh if r["bare"] in _rset]
     if d.get("own"):
         # THE OWNERSHIP QUESTION WANTS THE RAW SET. No family cap, no seed
         # filter, no brand filter — every term the domain ranks for, bare, so
@@ -19591,6 +19609,7 @@ def api_ranked_keywords():
                     "not_services": not_svc,
                     "brand_terms": brandy,
                     "other_markets": elsewhere,
+                    "folded": _rfold,
                     "family_capped": [{"term": t, "on": w} for t, w in _famdrop],
                     "already_seeded": len([r for r in rows
                                            if r["bare"] in have]),
