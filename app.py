@@ -19434,7 +19434,7 @@ def serp_snippets(query, loc, limit=8):
             continue
         out.append({"title": (it.get("title") or "")[:160],
                     "snippet": (it.get("description") or "")[:320],
-                    "domain": (it.get("domain") or "").lower(),
+                    "domain": _serp_item_domain(it),
                     "url": (it.get("url") or "")[:300]})
         if len(out) >= int(limit):
             break

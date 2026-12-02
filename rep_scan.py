@@ -424,6 +424,24 @@ def _domain(d):
     d = d.split("/")[0].split("?")[0].split(":")[0]
     return d[4:] if d.startswith("www.") else d
 
+
+def _item_domain(it):
+    """The real site behind one organic result. Since 2026-10-30 Google wraps
+    result links in google.com/goto?url=<token>, and DataForSEO then reports
+    domain "google.com" for every result. Yelp, BBB and the client's own site
+    all read as google.com, so nothing was tagged owned or routed to a tactic.
+    Same read as app._serp_item_domain: fall back to the breadcrumb, which
+    still names the site. (2026-12-02)"""
+    d = _domain(it.get("domain"))
+    u = str(it.get("url") or "").lower()
+    if "google.com/goto" in u or (d == "google.com" and "/goto" in u):
+        b = str(it.get("breadcrumb") or "").strip()
+        b = re.split(r"[\s›»]", re.sub(r"^[a-z][a-z0-9+.-]*://", "", b, flags=re.I), maxsplit=1)[0]
+        h = _domain(b).rstrip(".")
+        return "" if (not h or h == "google.com"
+                      or not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", h)) else h
+    return d
+
 # Domain -> recommended tactic for the SERP threat table. Review counts in
 # the removal quote are GOOGLE Business reviews only; these third-party pages
 # route to other tactics (Visions precedent: complaint boards / Reddit /
@@ -627,6 +645,7 @@ def scan_serp(brand, domain="", location=None, alias="", query="", tried=(),
         t = it.get("type")
         if t == "organic":
             rat = (it.get("rating") or {})
+            idom = _item_domain(it)
             organic.append({
                 # THE ORGANIC RANK, NOT THE ABSOLUTE ONE. rank_absolute counts
                 # every element on the page -- ads, the local pack, the AI
@@ -637,7 +656,7 @@ def scan_serp(brand, domain="", location=None, alias="", query="", tried=(),
                 # (2026-09-17)
                 "pos": it.get("rank_group") or it.get("rank_absolute"),
                 "title": it.get("title"),
-                "domain": _domain(it.get("domain")),
+                "domain": idom,
                 # THE PAGE, NOT JUST ITS HOST. A removal is quoted per page and
                 # Brendan's proposals list the URLs; the domain alone cannot say
                 # which of a host's pages was tagged.
@@ -646,9 +665,8 @@ def scan_serp(brand, domain="", location=None, alias="", query="", tried=(),
                 "rating": rat.get("value") or _rating_from_text(
                     it.get("description"), it.get("title")),
                 "votes": rat.get("votes_count"),
-                "owned": bool(own) and own == _domain(it.get("domain")),
-                "tactic": route_tactic(_domain(it.get("domain")),
-                                       bool(own) and own == _domain(it.get("domain")),
+                "owned": bool(own) and own == idom,
+                "tactic": route_tactic(idom, bool(own) and own == idom,
                                        rating=rat.get("value") or _rating_from_text(
                                            it.get("description"), it.get("title")),
                                        title=it.get("title")),
@@ -817,7 +835,9 @@ def _brand_page_one(q, location, own, core, seen, kw):
     for it in items:
         if it.get("type") != "organic":
             continue
-        dom = _domain(it.get("domain"))
+        dom = _item_domain(it)
+        if not dom:
+            continue
         pos = it.get("rank_group") or it.get("rank_absolute")
         if own and dom == own and out["own_rank"] is None:
             out["own_rank"] = pos
