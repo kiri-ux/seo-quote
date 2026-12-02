@@ -12259,6 +12259,30 @@ def market_for_keyword(kw, markets, state=""):
 # the state rather than the city can be shown as exactly that.
 _SERP_LOC_USED = {}
 
+# The organic results Google hid behind a goto link on each keyword's last rank
+# check, so a "Not Found" that may be a hidden client result can be inspected.
+_SERP_BLIND = {}
+
+# Live SERPs left Google's goto links unresolved, so a client result could come
+# back with no readable site and read "Not Found" (runza.com, "runza lincoln ne",
+# #1 at 11 AM and Not Found at 6 PM, 2026-12-02). Ask DataForSEO to resolve them,
+# as the task path already does. Turned off for the process if it is refused.
+_LIVE_GOTO_OK = [True]
+
+
+def _live_serp_payload(kw, loc, depth):
+    p = {"keyword": kw, "location_name": loc, "language_code": "en",
+         "depth": depth}
+    if _LIVE_GOTO_OK[0]:
+        p["resolve_goto_urls"] = True
+    return [p]
+
+
+def _goto_field_refused(task0):
+    """DataForSEO refused the resolve_goto_urls field itself (not the location)."""
+    msg = str((task0 or {}).get("status_message") or "").lower()
+    return str((task0 or {}).get("status_code")) == "40501" and "goto" in msg
+
 
 def _serp_transient(task0):
     """DataForSEO's own backend failing, as opposed to a bad request.
@@ -12313,8 +12337,7 @@ def _serp_one(kw, domain_dom, markets, state, brand, top_n, deadline=None,
         pass
     if country_name() not in cands:
         cands.append(country_name())
-    payload = [{"keyword": kw, "location_name": cands[0],
-                "language_code": "en", "depth": depth}]
+    payload = _live_serp_payload(kw, cands[0], depth)
     last_err = None
     for attempt in range(2):
         remaining = (deadline - time.time()) if deadline else 20
@@ -12353,6 +12376,19 @@ def _serp_one(kw, domain_dom, markets, state, brand, top_n, deadline=None,
     # a failed lookup as "—", keeps it out of the ranked fraction, and does not
     # cache it. (2026-08-10)
     task0 = ((data or {}).get("tasks") or [{}])[0] or {}
+    # A refused resolve_goto_urls is a 40501 too, and must not walk the
+    # location ladder: drop the field for good and ask again where we were.
+    if _goto_field_refused(task0):
+        _LIVE_GOTO_OK[0] = False
+        payload = _live_serp_payload(kw, cands[0], depth)
+        try:
+            data = dfs_post("/serp/google/organic/live/regular", payload,
+                            timeout=max(4, min(20, ((deadline - time.time())
+                                                    if deadline else 20) - 2)))
+            task0 = ((data or {}).get("tasks") or [{}])[0] or {}
+        except Exception as e:                            # noqa: BLE001
+            last_err = e
+            task0 = {"status_code": 50000, "status_message": str(e)}
     # Walk the ladder only for an unusable LOCATION. Every other task error is
     # still an error: retrying it at the state would hide a real failure.
     used_loc = cands[0]
@@ -12366,8 +12402,7 @@ def _serp_one(kw, domain_dom, markets, state, brand, top_n, deadline=None,
         ci += 1
         try:
             data = dfs_post("/serp/google/organic/live/regular",
-                            [{"keyword": kw, "location_name": used_loc,
-                              "language_code": "en", "depth": depth}],
+                            _live_serp_payload(kw, used_loc, depth),
                             timeout=min(14, max(5, remaining - 1)))
             task0 = ((data or {}).get("tasks") or [{}])[0] or {}
         except Exception as e:
@@ -12395,8 +12430,7 @@ def _serp_one(kw, domain_dom, markets, state, brand, top_n, deadline=None,
         time.sleep(min(1.0 * _tries, max(0.5, remaining - 5)))
         try:
             data = dfs_post("/serp/google/organic/live/regular",
-                            [{"keyword": kw, "location_name": used_loc,
-                              "language_code": "en", "depth": depth}],
+                            _live_serp_payload(kw, used_loc, depth),
                             timeout=min(14, max(5, remaining - 1)))
             task0 = ((data or {}).get("tasks") or [{}])[0] or {}
         except Exception as e:                            # noqa: BLE001
@@ -12413,7 +12447,11 @@ def _serp_one(kw, domain_dom, markets, state, brand, top_n, deadline=None,
     # to skip the queue. Nob Hill Dental resolved entirely live and the market
     # signals block came back "0 incumbents measured" for a client whose page one
     # was sitting in the response. One parser now, both paths. (2026-08-17)
-    return _serp_parse_items(items, domain_dom, brand)
+    blind = []
+    try:
+        return _serp_parse_items(items, domain_dom, brand, blind_out=blind)
+    finally:
+        _SERP_BLIND[kw] = blind[:10]
 
 def stage3_rankcheck(all_kws, domain, markets, state, brand):
     top_n = CFG["zero_ranking_top_n"]
@@ -15279,7 +15317,7 @@ def _serp_item_domain(it):
     return (it.get("domain") or "").lower().replace("www.", "")
 
 
-def _serp_parse_items(items, domain_dom, brand, top_n=None):
+def _serp_parse_items(items, domain_dom, brand, top_n=None, blind_out=None):
     """Shared SERP parsing for live + task modes: first organic position for
     the client domain, People-Also-Ask questions (brand-mention filtered), and
     WHO IS ACTUALLY ON PAGE ONE.
@@ -15301,6 +15339,10 @@ def _serp_parse_items(items, domain_dom, brand, top_n=None):
             d = _serp_item_domain(it)
             if not d:
                 n_blind += 1
+                if blind_out is not None:
+                    blind_out.append({"rank": it.get("rank_group"),
+                                      "breadcrumb": str(it.get("breadcrumb") or "")[:80],
+                                      "title": str(it.get("title") or "")[:80]})
                 continue
             if _is_client_domain(d, domain_dom):
                 # ORGANIC POSITION, not absolute: rank_absolute counts every ad,
@@ -16487,7 +16529,9 @@ def api_rankings():
                     # opposite responses: fix the geo, or press retry.
                     err_msgs.append(str(e)[:160])
                 done[kw] = (pos, qs, err)
-                if not err:
+                # A Not Found with hidden results is not cached: the hidden one
+                # may be the client, and a re-check should ask Google again.
+                if not err and not (pos is None and _SERP_BLIND.get(kw)):
                     _rank_cache_put(kw, per_kw_loc.get(kw, loc), dom, top_n, pos,
                                     doms)
         for kw in batch:
@@ -16510,7 +16554,9 @@ def api_rankings():
                             # A batch that answers instantly is a batch that
                             # never called Google. Say so, rather than leaving
                             # the operator to wonder whether the check ran.
-                            "cached": kw in hits})
+                            "cached": kw in hits,
+                            "hidden": ([] if kw in hits
+                                       else _SERP_BLIND.get(kw, []))})
             paa.extend(qs)
     except requests.HTTPError as e:
         return jsonify({"error": f"DataForSEO error: {e}."}), 502
