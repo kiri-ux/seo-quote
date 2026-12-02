@@ -6335,10 +6335,23 @@ async function recheckRanks(i){
                      if (m) m.textContent = t ? ' \u00b7 ' + t : ''; };
   const all = worthChecking((work.kw || {}).all || []);
   const ranks = res.ranks || {};
+  // A QUOTE THAT RANKS FOR NOTHING IS RE-READ WHOLE. From Oct 30 to Nov 30
+  // Google's goto links made every result read google.com, so every term on a
+  // quote built then says Not Found -- a measurement, as far as this button
+  // knew, so it answered "every term already has a rank" and left Runza at
+  // 0 of 22 while runza.com/menu was #1. A list where nothing ranks is the
+  // signature of that bug, and re-reading 20-odd terms is cheap next to
+  // pricing the zero-ranking uplift off it. (2026-12-02, Kiri)
+  const isMiss = v => v === '\u2014' || v == null || v === 'Not Found';
+  const fullReread = all.length > 0
+    && all.every(x => isMiss(ranks[String(x.kw).toLowerCase()]));
   const todo = all.map(x => x.kw).filter(k => {
     const v = ranks[String(k).toLowerCase()];
-    return v === '\u2014' || v == null;
+    return fullReread ? true : (v === '\u2014' || v == null);
   });
+  // Every term is read again, so the page-one tallies start over rather than
+  // adding a second reading of the same pages.
+  if (fullReread) { res.agg = null; res.rivals = null; }
   // Probes for the markets the table leaves out, still without a reading.
   const offDone = new Set((res.offGrid || []).map(x => String(x.kw).toLowerCase()));
   const probeTodo = band === 'nationwide' ? []
