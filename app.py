@@ -1112,6 +1112,10 @@ CFG = {
     # Per-call ceiling for a live SERP read. Depth 100 is ten page fetches since
     # Google dropped num=100, and fourteen seconds cut most of them off.
     "serp_live_timeout_s": 50,
+    # Asking the LIVE endpoint to resolve goto links made every depth-100 call
+    # outlast the 50s read timeout (Runza recheck, 2026-12-03: 3 of 3 timed
+    # out). Off until it can be asked without that cost.
+    "serp_live_resolve_goto": False,
     # Long-tail sourcing
     # How many variants of one procedure the TOOL may propose — see
     # cap_service_family. Never applies to a term the operator typed.
@@ -12273,7 +12277,7 @@ _LIVE_GOTO_OK = [True]
 def _live_serp_payload(kw, loc, depth):
     p = {"keyword": kw, "location_name": loc, "language_code": "en",
          "depth": depth}
-    if _LIVE_GOTO_OK[0]:
+    if _LIVE_GOTO_OK[0] and CFG.get("serp_live_resolve_goto"):
         p["resolve_goto_urls"] = True
     return [p]
 
@@ -16402,6 +16406,38 @@ def api_acronym_serp():
     order = {t: i for i, t in enumerate(terms)}
     out.sort(key=lambda r: order.get(r["term"], 99))
     return jsonify({"results": out, "location": loc, "client_domain": dom})
+
+
+@app.route("/api/serp_debug", methods=["POST"])
+@_json_error_guard
+def api_serp_debug():
+    """The organic results one live rank check reads, as the parser sees them,
+    so a "Not Found" a person can see disproved can be traced to the item that
+    was missed. Page one only (depth 20), so it is cheap. (2026-12-03, Runza)"""
+    d = request.get_json(force=True)
+    kw = (d.get("keyword") or "").strip()
+    loc = (d.get("location") or "").strip() or loc_string(
+        usable_markets(d.get("geo_values") or []), (d.get("state") or "").strip())
+    if not kw:
+        return jsonify({"error": "No keyword."}), 400
+    payload = [{"keyword": kw, "location_name": loc, "language_code": "en",
+                "depth": int(d.get("depth") or 20)}]
+    if d.get("resolve_goto"):
+        payload[0]["resolve_goto_urls"] = True
+    data = dfs_post("/serp/google/organic/live/regular", payload, timeout=55)
+    task0 = ((data or {}).get("tasks") or [{}])[0] or {}
+    res = (task0.get("result") or [{}])[0] or {}
+    out = []
+    for it in (res.get("items") or [])[:30]:
+        out.append({k: (str(it.get(k))[:140] if it.get(k) is not None else None)
+                    for k in ("type", "rank_group", "rank_absolute", "domain",
+                              "url", "breadcrumb", "title")}
+                   | {"read_as": _serp_item_domain(it)
+                      if it.get("type") == "organic" else None})
+    return jsonify({"status": task0.get("status_code"),
+                    "message": task0.get("status_message"),
+                    "location": loc, "item_types": res.get("item_types"),
+                    "items": out})
 
 
 @app.route("/api/rankings", methods=["POST"])
