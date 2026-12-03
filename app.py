@@ -1123,6 +1123,7 @@ CFG = {
     # runza.com #1 and #2, matching what Brendan saw by hand and in two tools.
     "serp_rank_via_task": True,
     "serp_task_poll_s": 3,
+    "serp_notfound_confirm": 2,          # page-one re-asks before Not Found
     # Long-tail sourcing
     # How many variants of one procedure the TOOL may propose — see
     # cap_service_family. Never applies to a term the operator typed.
@@ -12486,9 +12487,49 @@ def _serp_one(kw, domain_dom, markets, state, brand, top_n, deadline=None,
     # was sitting in the response. One parser now, both paths. (2026-08-17)
     blind = []
     try:
-        return _serp_parse_items(items, domain_dom, brand, blind_out=blind)
+        pos, paa, doms = _serp_parse_items(items, domain_dom, brand,
+                                           blind_out=blind)
     finally:
         _SERP_BLIND[kw] = blind[:10]
+    if pos is None:
+        pos = _confirm_not_found(kw, used_loc, domain_dom, brand, deadline)
+    return pos, paa, doms
+
+
+def _confirm_not_found(kw, loc, domain_dom, brand, deadline=None):
+    """ONE SERP IS NOT ENOUGH TO SAY A CLIENT DOES NOT RANK.
+
+    Google serves DataForSEO's crawler two different pages for the same query.
+    Runza, "runza menu lincoln ne" from Lincoln, four crawls one minute apart
+    (2026-12-03): two had runza.com #1 and #2 -- what Brendan saw by hand and
+    in two rank tools -- and two had no runza.com at all, page one full of
+    order.online and wheree.com copies. Which one a rank check got was luck,
+    and "Not Found" drives the zero-ranking uplift and the AI Search %.
+
+    So a Not Found is asked again, page one only, up to serp_notfound_confirm
+    times; the first page that has the client wins. Returns the position or
+    None."""
+    for _ in range(int(CFG.get("serp_notfound_confirm", 2))):
+        remaining = (deadline - time.time()) if deadline else 30
+        if remaining < 12:
+            return None
+        try:
+            data = _serp_get([{"keyword": kw, "location_name": loc,
+                               "language_code": "en", "depth": 10}],
+                             min(20, remaining - 2), deadline)
+        except Exception:                                 # noqa: BLE001
+            return None
+        t0 = ((data or {}).get("tasks") or [{}])[0] or {}
+        if t0.get("status_code") not in (20000, None):
+            continue
+        items = (((t0.get("result") or [{}])[0] or {}).get("items")) or []
+        try:
+            p, _q, _d = _serp_parse_items(items, domain_dom, brand)
+        except SerpUnreadable:
+            continue
+        if p is not None:
+            return p
+    return None
 
 def stage3_rankcheck(all_kws, domain, markets, state, brand):
     top_n = CFG["zero_ranking_top_n"]
