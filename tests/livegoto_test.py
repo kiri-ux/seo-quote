@@ -56,8 +56,14 @@ def run(replies):
 ORG = [{"type": "organic", "rank_group": i, "domain": f"site{i}.com"}
        for i in range(1, 11)]
 
-# 1. The field is sent, and a resolved client result ranks.
+# 0. Off by default: asking for it made depth-100 live calls time out.
 app._LIVE_GOTO_OK[0] = True
+out, seen = run([ok(ORG)])
+check("live payload leaves goto resolution off by default",
+      "resolve_goto_urls" in seen[0], False)
+
+# 1. When turned on, the field is sent, and a resolved client result ranks.
+app.CFG["serp_live_resolve_goto"] = True
 out, seen = run([ok([{"type": "organic", "rank_group": 1,
                       "domain": "www.runza.com"}] + ORG)])
 check("live payload asks for goto links resolved",
@@ -88,6 +94,7 @@ check("refused field: second call drops it",
 check("refused field: rank still read", out[0], 3)
 check("refused field: stays off", app._LIVE_GOTO_OK[0], False)
 app._LIVE_GOTO_OK[0] = True
+app.CFG["serp_live_resolve_goto"] = False
 
 print(f"\n{'all ok' if not FAIL else str(len(FAIL)) + ' failed'}")
 sys.exit(1 if FAIL else 0)
