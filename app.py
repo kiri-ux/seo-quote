@@ -16457,7 +16457,13 @@ def api_serp_debug():
                 "depth": int(d.get("depth") or 20)}]
     if d.get("resolve_goto"):
         payload[0]["resolve_goto_urls"] = True
-    if d.get("task_id"):
+    if d.get("device") and not d.get("advanced"):
+        payload[0]["device"] = d["device"]
+    if d.get("omit_depth"):
+        payload[0].pop("depth", None)
+    if d.get("post_task"):
+        data = _serp_get(payload, 50, time.time() + 50)
+    elif d.get("task_id"):
         data = dfs_post("/serp/google/organic/task_get/regular/"
                         + str(d["task_id"]).strip(), None, timeout=30,
                         method="GET")
@@ -16480,6 +16486,8 @@ def api_serp_debug():
                       if it.get("type") == "organic" else None})
     return jsonify({"status": task0.get("status_code"),
                     "message": task0.get("status_message"),
+                    "keyword": res.get("keyword"), "sent": payload[0],
+                    "check_url": res.get("check_url"),
                     "location": loc, "item_types": res.get("item_types"),
                     "items": out})
 
