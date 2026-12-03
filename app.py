@@ -16424,11 +16424,22 @@ def api_serp_debug():
                 "depth": int(d.get("depth") or 20)}]
     if d.get("resolve_goto"):
         payload[0]["resolve_goto_urls"] = True
-    data = dfs_post("/serp/google/organic/live/regular", payload, timeout=55)
+    if d.get("task_id"):
+        data = dfs_post("/serp/google/organic/task_get/regular/"
+                        + str(d["task_id"]).strip(), None, timeout=30,
+                        method="GET")
+    elif d.get("device") or d.get("advanced"):
+        if d.get("device"):
+            payload[0]["device"] = d["device"]
+        path = ("/serp/google/organic/live/advanced" if d.get("advanced")
+                else "/serp/google/organic/live/regular")
+        data = dfs_post(path, payload, timeout=55)
+    else:
+        data = dfs_post("/serp/google/organic/live/regular", payload, timeout=55)
     task0 = ((data or {}).get("tasks") or [{}])[0] or {}
     res = (task0.get("result") or [{}])[0] or {}
     out = []
-    for it in (res.get("items") or [])[:30]:
+    for it in (res.get("items") or [])[:int(d.get("max_items") or 30)]:
         out.append({k: (str(it.get(k))[:140] if it.get(k) is not None else None)
                     for k in ("type", "rank_group", "rank_absolute", "domain",
                               "url", "breadcrumb", "title")}
