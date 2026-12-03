@@ -1116,6 +1116,13 @@ CFG = {
     # outlast the 50s read timeout (Runza recheck, 2026-12-03: 3 of 3 timed
     # out). Off until it can be asked without that cost.
     "serp_live_resolve_goto": False,
+    # Rank checks read a QUEUED SERP, not the live endpoint. Live came back
+    # with a different page than real Google: Runza, "runza menu lincoln ne"
+    # from Lincoln, 2026-12-03 -- live had no runza.com in 50 results (and a
+    # different page on every call); the queued task and its screenshot had
+    # runza.com #1 and #2, matching what Brendan saw by hand and in two tools.
+    "serp_rank_via_task": True,
+    "serp_task_poll_s": 3,
     # Long-tail sourcing
     # How many variants of one procedure the TOOL may propose — see
     # cap_service_family. Never applies to a term the operator typed.
@@ -12282,6 +12289,34 @@ def _live_serp_payload(kw, loc, depth):
     return [p]
 
 
+def _serp_get(payload, timeout, deadline=None):
+    """One rank-check SERP. Queued (high priority) when serp_rank_via_task is
+    on, polled until it lands; the live endpoint otherwise. Returns the same
+    {"tasks": [...]} shape either way, so the callers' status handling (the
+    40501 location ladder, the 40101 retry) is unchanged."""
+    if not CFG.get("serp_rank_via_task"):
+        return dfs_post("/serp/google/organic/live/regular", payload,
+                        timeout=timeout)
+    body = [dict(payload[0], priority=2)]
+    posted = dfs_post("/serp/google/organic/task_post", body,
+                      timeout=min(timeout, 20))
+    t0 = ((posted or {}).get("tasks") or [{}])[0] or {}
+    if str(t0.get("status_code")) != "20100" or not t0.get("id"):
+        return posted                    # a refused task (40501 etc.) as-is
+    end = deadline if deadline else time.time() + timeout
+    poll = float(CFG.get("serp_task_poll_s", 3))
+    while True:
+        time.sleep(poll)
+        got = dfs_post(f"/serp/google/organic/task_get/regular/{t0['id']}",
+                       None, timeout=12, method="GET")
+        g0 = ((got or {}).get("tasks") or [{}])[0] or {}
+        code = str(g0.get("status_code"))
+        if code not in ("40601", "40602"):
+            return got
+        if time.time() + poll + 2 > end:
+            raise TimeoutError("queued SERP not ready in time")
+
+
 def _goto_field_refused(task0):
     """DataForSEO refused the resolve_goto_urls field itself (not the location)."""
     msg = str((task0 or {}).get("status_message") or "").lower()
@@ -12359,7 +12394,7 @@ def _serp_one(kw, domain_dom, markets, state, brand, top_n, deadline=None,
             # serializes on Render free tier's 0.1 vCPU; regular is also cheaper.
             # Cost: no PAA items — only ever used for the non-grid long-tail
             # top-up, an acceptable trade.
-            data = dfs_post("/serp/google/organic/live/regular", payload, timeout=tmo)
+            data = _serp_get(payload, tmo, deadline)
             break
         except Exception as e:
             last_err = e
@@ -12386,9 +12421,9 @@ def _serp_one(kw, domain_dom, markets, state, brand, top_n, deadline=None,
         _LIVE_GOTO_OK[0] = False
         payload = _live_serp_payload(kw, cands[0], depth)
         try:
-            data = dfs_post("/serp/google/organic/live/regular", payload,
-                            timeout=max(4, min(20, ((deadline - time.time())
-                                                    if deadline else 20) - 2)))
+            data = _serp_get(payload, max(4, min(20, ((deadline - time.time())
+                                                    if deadline else 20) - 2)),
+                             deadline)
             task0 = ((data or {}).get("tasks") or [{}])[0] or {}
         except Exception as e:                            # noqa: BLE001
             last_err = e
@@ -12405,9 +12440,8 @@ def _serp_one(kw, domain_dom, markets, state, brand, top_n, deadline=None,
         used_loc = cands[ci]
         ci += 1
         try:
-            data = dfs_post("/serp/google/organic/live/regular",
-                            _live_serp_payload(kw, used_loc, depth),
-                            timeout=min(14, max(5, remaining - 1)))
+            data = _serp_get(_live_serp_payload(kw, used_loc, depth),
+                             min(14, max(5, remaining - 1)), deadline)
             task0 = ((data or {}).get("tasks") or [{}])[0] or {}
         except Exception as e:
             last_err = e
@@ -12433,9 +12467,8 @@ def _serp_one(kw, domain_dom, markets, state, brand, top_n, deadline=None,
         _tries += 1
         time.sleep(min(1.0 * _tries, max(0.5, remaining - 5)))
         try:
-            data = dfs_post("/serp/google/organic/live/regular",
-                            _live_serp_payload(kw, used_loc, depth),
-                            timeout=min(14, max(5, remaining - 1)))
+            data = _serp_get(_live_serp_payload(kw, used_loc, depth),
+                             min(14, max(5, remaining - 1)), deadline)
             task0 = ((data or {}).get("tasks") or [{}])[0] or {}
         except Exception as e:                            # noqa: BLE001
             last_err = e
