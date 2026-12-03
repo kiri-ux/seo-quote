@@ -67,6 +67,18 @@ out, calls = run([POSTED, QUEUED], budget=6)
 check("a task that never lands is an error, not Not Found",
       isinstance(out, Exception), True)
 
+# Google hands the crawler a page without the client about half the time.
+# A Not Found is asked again, page one only; the page that has them wins.
+NOCLIENT = {"tasks": [{"status_code": 20000, "result": [{"items": [
+    {"type": "organic", "rank_group": 1, "domain": "order.online"}]}]}]}
+out, calls = run([POSTED, NOCLIENT, POSTED, DONE])
+check("Not Found is re-asked and the page with the client wins", out[0], 1)
+check("the re-ask is page one only", calls[2][1][0].get("depth"), 10)
+out, calls = run([POSTED, NOCLIENT])
+check("still Not Found after the re-asks", out[0], None)
+check("two re-asks, no more",
+      sum(1 for c in calls if c[0].endswith("task_post")), 3)
+
 app.CFG["serp_rank_via_task"] = False
 out, calls = run([DONE])
 check("switch off: live endpoint", calls[0][0],
