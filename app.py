@@ -2452,15 +2452,163 @@ def dfs_post(path, payload, timeout=None, method="POST", retries=1):
     """
     _t0 = time.time()
     try:
-        if (str(path).rstrip("/") == _ADS_VOL_PATH
-                and method == "POST"
-                and isinstance(payload, list) and len(payload) == 1
-                and isinstance(payload[0], dict)):
-            return _volume_cached(path, payload, timeout, method, retries)
-        return _dfs_post_inner(path, payload, timeout=timeout, method=method,
-                               retries=retries)
+        return _dfs_shared(path, payload, timeout, method, retries)
     finally:
         t_mark(str(path).strip("/").replace("/", "."), _t0)
+
+
+# ---------------------------------------------------------------------------
+# NO DUPLICATE TASKS. DataForSEO flagged a high share of duplicates (12/03).
+# Where they came from:
+#   1. ADS_VOL_CACHE / RANK_CACHE / MODEL_CACHE live in memory, so every
+#      deploy and every Render sleep emptied them and the next rerun re-sent
+#      the exact same volume, labs, backlinks and SERP tasks.
+#   2. Two requests for the same thing at once (auto-recheck rounds, a double
+#      press) each sent their own copy.
+# Fix: every repeatable call is keyed by endpoint + exact payload, answered
+# from memory, then Postgres, inside its TTL; and an identical call already in
+# flight is waited on instead of sent again. Only clean answers are stored.
+# The Not Found recheck (_confirm_not_found) still asks again ON PURPOSE, since
+# Google serves different page ones from one check to the next. (2026-12-04)
+# ---------------------------------------------------------------------------
+_DFS_MEM = {}
+_DFS_MEM_MAX = 4000
+_DFS_INFLIGHT = {}
+_dfs_share_lock = threading.Lock()
+_dfs_local = threading.local()
+
+
+def dfs_cache_clear():
+    """Forget every stored DataForSEO answer held in memory (tests, admin)."""
+    with _dfs_share_lock:
+        _DFS_MEM.clear()
+
+
+@contextlib.contextmanager
+def dfs_fresh():
+    """Inside this block, repeatable calls skip the stored answer (still stored)."""
+    prev = getattr(_dfs_local, "fresh", False)
+    _dfs_local.fresh = True
+    try:
+        yield
+    finally:
+        _dfs_local.fresh = prev
+
+
+def _dfs_cache_ttl(path, method):
+    """Seconds a response may be reused; 0 means never stored."""
+    if method != "POST" or not CFG.get("dfs_cache_on", True):
+        return 0
+    p = str(path).rstrip("/")
+    if ("/task_post" in p or "/task_get" in p or "/screenshot" in p):
+        return 0
+    if p.startswith("/serp/") or p.startswith("/on_page/"):
+        return int(CFG.get("dfs_cache_serp_s", 6 * 3600))
+    return int(CFG.get("dfs_cache_data_s", 24 * 3600))
+
+
+def _dfs_key(path, payload):
+    raw = str(path).rstrip("/") + "|" + json.dumps(payload, sort_keys=True,
+                                                   default=str)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _dfs_clean(data):
+    """A response worth remembering: top level and every task Ok."""
+    if not isinstance(data, dict) or data.get("status_code") not in (20000, None):
+        return False
+    tasks = data.get("tasks") or []
+    return bool(tasks) and all(isinstance(t, dict) and t.get("status_code") == 20000
+                               for t in tasks)
+
+
+def _dfs_cache_read(key, ttl):
+    now = time.time()
+    with _dfs_share_lock:
+        ent = _DFS_MEM.get(key)
+    if ent and now - ent[1] < ttl:
+        return copy.deepcopy(ent[0])
+    try:
+        body = storage.dfs_cache_get(key, ttl)
+    except Exception as e:
+        print(f"[dfs_cache] read skipped: {e}")
+        body = None
+    if body is not None:
+        with _dfs_share_lock:
+            _DFS_MEM[key] = (body, now)
+        return copy.deepcopy(body)
+    return None
+
+
+def _dfs_cache_write(key, path, data):
+    with _dfs_share_lock:
+        if len(_DFS_MEM) > _DFS_MEM_MAX:
+            _DFS_MEM.clear()
+        _DFS_MEM[key] = (copy.deepcopy(data), time.time())
+    try:
+        storage.dfs_cache_put(key, str(path).rstrip("/"), data)
+    except Exception as e:
+        print(f"[dfs_cache] write skipped: {e}")
+
+
+def _dfs_once(key, fn, wait_s):
+    """Run fn for key; an identical call already running is waited on instead."""
+    with _dfs_share_lock:
+        slot = _DFS_INFLIGHT.get(key)
+        owner = slot is None
+        if owner:
+            slot = {"ev": threading.Event(), "res": None, "err": None}
+            _DFS_INFLIGHT[key] = slot
+    if not owner:
+        if slot["ev"].wait(wait_s) and slot["err"] is None:
+            t_mark("dfs.shared_inflight", time.time())
+            return copy.deepcopy(slot["res"])
+        return fn()
+    try:
+        slot["res"] = fn()
+        return copy.deepcopy(slot["res"])
+    except Exception as e:
+        slot["err"] = e
+        raise
+    finally:
+        with _dfs_share_lock:
+            _DFS_INFLIGHT.pop(key, None)
+        slot["ev"].set()
+
+
+def _dfs_shared(path, payload, timeout, method, retries):
+    ttl = _dfs_cache_ttl(path, method)
+    shareable = ttl > 0 or "/task_post" in str(path)
+    if not shareable or payload is None:
+        return _dfs_route(path, payload, timeout, method, retries)
+    key = _dfs_key(path, payload)
+    fresh = getattr(_dfs_local, "fresh", False)
+    if ttl and not fresh:
+        hit = _dfs_cache_read(key, ttl)
+        if hit is not None:
+            t_mark("dfs.cached", time.time())
+            return hit
+
+    def _call():
+        data = _dfs_route(path, payload, timeout, method, retries)
+        if ttl and _dfs_clean(data):
+            _dfs_cache_write(key, path, data)
+        return data
+
+    # A fresh ask must not be folded into another request's call.
+    if fresh:
+        return _call()
+    return _dfs_once(key, _call, float(timeout or DFS_TIMEOUT) * 2 + 10)
+
+
+def _dfs_route(path, payload, timeout, method, retries):
+    if (str(path).rstrip("/") == _ADS_VOL_PATH
+            and method == "POST"
+            and isinstance(payload, list) and len(payload) == 1
+            and isinstance(payload[0], dict)):
+        return _volume_cached(path, payload, timeout, method, retries)
+    return _dfs_post_inner(path, payload, timeout=timeout, method=method,
+                           retries=retries)
 
 
 def _dfs_post_inner(path, payload, timeout=None, method="POST", retries=1):
@@ -12299,6 +12447,22 @@ def _serp_get(payload, timeout, deadline=None):
         return dfs_post("/serp/google/organic/live/regular", payload,
                         timeout=timeout)
     body = [dict(payload[0], priority=2)]
+    # A queued SERP is two calls, so the response cache in dfs_post never sees
+    # the pair. Cached here on the posted body, same TTL as a live SERP.
+    ttl = _dfs_cache_ttl("/serp/google/organic/live/regular", "POST")
+    ckey = _dfs_key("/serp/google/organic/task", body)
+    if ttl and not getattr(_dfs_local, "fresh", False):
+        hit = _dfs_cache_read(ckey, ttl)
+        if hit is not None:
+            t_mark("dfs.cached", time.time())
+            return hit
+    got = _serp_task_run(body, timeout, deadline)
+    if ttl and _dfs_clean(got):
+        _dfs_cache_write(ckey, "/serp/google/organic/task", got)
+    return got
+
+
+def _serp_task_run(body, timeout, deadline=None):
     posted = dfs_post("/serp/google/organic/task_post", body,
                       timeout=min(timeout, 20))
     t0 = ((posted or {}).get("tasks") or [{}])[0] or {}
@@ -12514,9 +12678,10 @@ def _confirm_not_found(kw, loc, domain_dom, brand, deadline=None):
         if remaining < 12:
             return None
         try:
-            data = _serp_get([{"keyword": kw, "location_name": loc,
-                               "language_code": "en", "depth": 10}],
-                             min(20, remaining - 2), deadline)
+            with dfs_fresh():
+                data = _serp_get([{"keyword": kw, "location_name": loc,
+                                   "language_code": "en", "depth": 10}],
+                                 min(20, remaining - 2), deadline)
         except Exception:                                 # noqa: BLE001
             return None
         t0 = ((data or {}).get("tasks") or [{}])[0] or {}
@@ -21211,6 +21376,7 @@ def api_rep_volume():
 try:
     storage.init_db()
     storage.init_client_meta()
+    storage.init_dfs_cache()
 except Exception as _e:
     print(f"[storage] init skipped: {_e}")
 

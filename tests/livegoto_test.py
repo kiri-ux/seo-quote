@@ -41,6 +41,7 @@ def run(replies):
         seen.append(dict(payload[0]))
         return replies[min(len(seen) - 1, len(replies) - 1)]
     app.dfs_post = fake
+    app.dfs_cache_clear()
     try:
         try:
             out = app._serp_one("runza lincoln ne", "runza.com",

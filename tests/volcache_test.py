@@ -95,13 +95,19 @@ m.dfs_post(PATH, [{"keywords": ["throttled"], "location_name": "X",
 check("refusalNotCached", len(CALLS), 2)
 
 # Other endpoints are untouched.
+# A live SERP is answered once inside its TTL by the response cache
+# (DataForSEO flagged duplicate tasks, 2026-12-04), unless asked fresh.
 m._dfs_post_inner = fake
-CALLS.clear()
+m.dfs_cache_clear(); CALLS.clear()
 m.dfs_post("/serp/google/organic/live/regular",
            [{"keyword": "x", "location_name": "Y"}])
 m.dfs_post("/serp/google/organic/live/regular",
            [{"keyword": "x", "location_name": "Y"}])
-check("serpIsNotCachedHere", len(CALLS), 2)
+check("serpCachedOnce", len(CALLS), 1)
+with m.dfs_fresh():
+    m.dfs_post("/serp/google/organic/live/regular",
+               [{"keyword": "x", "location_name": "Y"}])
+check("freshSerpAsksAgain", len(CALLS), 2)
 
 # This endpoint is paced by the Google Ads cap, the others are not.
 check("volumeIsTheCappedFamily", m._dfs_family(PATH), "ads_live")
