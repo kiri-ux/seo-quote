@@ -53,6 +53,7 @@ def run(replies):
         seen.append((payload[0]["keyword"], payload[0]["location_name"]))
         return replies[min(len(seen) - 1, len(replies) - 1)]
     app.dfs_post = fake
+    app.dfs_cache_clear()
     try:
         try:
             out = app._serp_one("deck builder huntingdon pa",
@@ -113,6 +114,7 @@ def depth_used(body):
         seen.append(payload[0].get("depth"))
         return OK
     app.dfs_post = fake
+    app.dfs_cache_clear()
     app.app.config["TESTING"] = True
     try:
         c = app.app.test_client()

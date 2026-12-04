@@ -42,6 +42,7 @@ def run(replies, budget=25):
         calls.append((path, payload))
         return replies[min(len(calls) - 1, len(replies) - 1)]
     app.dfs_post = fake
+    app.dfs_cache_clear()
     try:
         try:
             out = app._serp_one("runza menu lincoln ne", "runza.com",

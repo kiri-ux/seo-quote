@@ -452,3 +452,56 @@ def patch_signals(quote_id, signals):
                     (json.dumps(payload), quote_id))
         conn.commit()
         return True
+
+
+# ---------------------------------------------------------------------------
+# DATAFORSEO RESPONSE CACHE.
+#
+# DataForSEO flagged a high share of duplicate tasks (12/03). The in-memory
+# caches in app.py are wiped on every deploy and every time Render sleeps, so a
+# rerun after either re-sent the exact same volume, labs and backlinks tasks.
+# One row per (endpoint + exact payload) hash, so a rerun inside the TTL is
+# answered from here instead of being billed again. (2026-12-04)
+# ---------------------------------------------------------------------------
+def init_dfs_cache():
+    if not enabled():
+        return
+    with _conn() as conn, conn.cursor() as cur:
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS dfs_cache (
+                key         TEXT PRIMARY KEY,
+                path        TEXT NOT NULL,
+                body        JSONB NOT NULL,
+                created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+            );
+        """)
+        conn.commit()
+
+
+def dfs_cache_get(key, max_age_s):
+    """The stored response if younger than max_age_s, else None."""
+    if not enabled():
+        return None
+    with _conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT body FROM dfs_cache WHERE key=%s "
+            "AND created_at > now() - make_interval(secs => %s)",
+            (key, float(max_age_s)))
+        row = cur.fetchone()
+    if not row:
+        return None
+    body = row[0]
+    return json.loads(body) if isinstance(body, str) else body
+
+
+def dfs_cache_put(key, path, body):
+    if not enabled():
+        return
+    with _conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO dfs_cache (key, path, body) VALUES (%s, %s, %s) "
+            "ON CONFLICT (key) DO UPDATE SET body=EXCLUDED.body, created_at=now()",
+            (key, path, json.dumps(body)))
+        # Keep the table small: anything older than a week is past every TTL.
+        cur.execute("DELETE FROM dfs_cache WHERE created_at < now() - interval '7 days'")
+        conn.commit()
