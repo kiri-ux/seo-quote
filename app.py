@@ -16668,7 +16668,10 @@ def api_serp_debug():
     if d.get("omit_depth"):
         payload[0].pop("depth", None)
     if d.get("post_task"):
-        data = _serp_get(payload, 50, time.time() + 50)
+        # A debug read must be a NEW crawl, never the 6h cached copy, or
+        # repeated checks just echo the first one back. (2026-12-06)
+        with dfs_fresh():
+            data = _serp_get(payload, 50, time.time() + 50)
     elif d.get("task_id"):
         data = dfs_post("/serp/google/organic/task_get/regular/"
                         + str(d["task_id"]).strip(), None, timeout=30,
@@ -16678,9 +16681,11 @@ def api_serp_debug():
             payload[0]["device"] = d["device"]
         path = ("/serp/google/organic/live/advanced" if d.get("advanced")
                 else "/serp/google/organic/live/regular")
-        data = dfs_post(path, payload, timeout=55)
+        with dfs_fresh():
+            data = dfs_post(path, payload, timeout=55)
     else:
-        data = dfs_post("/serp/google/organic/live/regular", payload, timeout=55)
+        with dfs_fresh():
+            data = dfs_post("/serp/google/organic/live/regular", payload, timeout=55)
     task0 = ((data or {}).get("tasks") or [{}])[0] or {}
     res = (task0.get("result") or [{}])[0] or {}
     out = []
