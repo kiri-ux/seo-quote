@@ -12,7 +12,7 @@ never imports app (avoids the circular).
 
 DFS cost notes (July 2026 pricing):
   keywords_for_keywords live ......... ~$0.05 / call
-  SERP organic live advanced ......... ~$0.002 / call
+  SERP organic live advanced ......... ~$0.004 / call (incl. poisoned check, 12/2026)
   SERP autocomplete live ............. ~$0.002 / call
   business_listings search live ...... ~$0.002 / call (database, instant)
   google/reviews task (priority 2) ... $0.0015 per 10 reviews, ~1 min
@@ -625,7 +625,8 @@ def scan_serp(brand, domain="", location=None, alias="", query="", tried=(),
         location = f"{city},{_ABBR_STATE[st].title()},United States"
         try:
             data = _post("/serp/google/organic/live/advanced",
-                         [dict({"keyword": kw, "language_code": "en", "depth": 10},
+                         [dict({"keyword": kw, "language_code": "en", "depth": 10,
+                                "resolve_poisoned_results": True},
                                **_where(location))], timeout=45)
             if (data.get("tasks") or [{}])[0].get("result") is None:
                 raise ValueError("location refused")
@@ -636,7 +637,8 @@ def scan_serp(brand, domain="", location=None, alias="", query="", tried=(),
         data = None
     if data is None:
         data = _post("/serp/google/organic/live/advanced",
-                     [dict({"keyword": kw, "language_code": "en", "depth": 10},
+                     [dict({"keyword": kw, "language_code": "en", "depth": 10,
+                                "resolve_poisoned_results": True},
                            **_where(location))], timeout=45)
     own = _domain(domain)
     organic, related, forums, pasf = [], [], [], []
@@ -827,7 +829,8 @@ def _brand_page_one(q, location, own, core, seen, kw):
     if q != kw:
         try:
             data = _post("/serp/google/organic/live/advanced",
-                         [dict({"keyword": q, "language_code": "en", "depth": 10},
+                         [dict({"keyword": q, "language_code": "en", "depth": 10,
+                                "resolve_poisoned_results": True},
                                **_where(location))], timeout=45)
             items = (data["tasks"][0]["result"] or [{}])[0].get("items") or []
         except Exception:
