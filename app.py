@@ -1116,6 +1116,14 @@ CFG = {
     # outlast the 50s read timeout (Runza recheck, 2026-12-03: 3 of 3 timed
     # out). Off until it can be asked without that cost.
     "serp_live_resolve_goto": False,
+    # POISONED SERPS. Since late Sept Google sometimes hands automated requests
+    # a normal-looking page with other sites in the organic slots -- the Runza
+    # brand "Not Found" (12/03-12/06) is this. DataForSEO checks each task
+    # against Google's Web mode and restores the real listings for the price
+    # of one extra page (+20% on a depth-50 read). Default-on at DataForSEO
+    # from 2026-12-21; sent explicitly so rank checks get it now and so the
+    # choice is ours, not their default's. (2026-12-09, Kiri)
+    "serp_resolve_poisoned": True,
     # Rank checks read a QUEUED SERP, not the live endpoint. Live came back
     # with a different page than real Google: Runza, "runza menu lincoln ne"
     # from Lincoln, 2026-12-03 -- live had no runza.com in 50 results (and a
@@ -12432,7 +12440,8 @@ _LIVE_GOTO_OK = [True]
 
 def _live_serp_payload(kw, loc, depth):
     p = {"keyword": kw, "location_name": loc, "language_code": "en",
-         "depth": depth}
+         "depth": depth,
+         "resolve_poisoned_results": bool(CFG.get("serp_resolve_poisoned", True))}
     if _LIVE_GOTO_OK[0] and CFG.get("serp_live_resolve_goto"):
         p["resolve_goto_urls"] = True
     return [p]
@@ -15651,7 +15660,9 @@ def api_rankings_submit():
     payload = [{"keyword": kw, "location_name": _loc_for(kw), "language_code": "en",
                 "depth": depth, "priority": 2, "tag": kw[:255],
                 # High priority leaves goto links unresolved unless asked.
-                "resolve_goto_urls": True} for kw in kws]
+                "resolve_goto_urls": True,
+                "resolve_poisoned_results": bool(CFG.get("serp_resolve_poisoned", True)),
+                } for kw in kws]
     try:
         data = dfs_post("/serp/google/organic/task_post", payload, timeout=25)
     except Exception as e:
@@ -16482,8 +16493,10 @@ def serp_top_domains(kw, loc, client_dom="", top_n=5, deadline=None):
     page. (2026-08-10)
     """
     depth = max(int(CFG.get("zero_ranking_top_n", 100)), 10)
+    # Not a rank read -- who owns the acronym -- and on a 14s read, so it keeps
+    # the old price and speed rather than DataForSEO's 12/21 default.
     payload = [{"keyword": kw, "location_name": loc, "language_code": "en",
-                "depth": depth}]
+                "depth": depth, "resolve_poisoned_results": False}]
     # Retry once. A single 14s read timeout left LACP — the biggest number in the
     # list and the whole reason the check exists — as "lookup failed", with the
     # operator's most important question unanswered. (2026-08-10)
@@ -16661,6 +16674,10 @@ def api_serp_debug():
         return jsonify({"error": "No keyword."}), 400
     payload = [{"keyword": kw, "location_name": loc, "language_code": "en",
                 "depth": int(d.get("depth") or 20)}]
+    # Follows the rank check unless asked, so a poisoned page can be compared
+    # with the restored one ("poisoned": false shows the raw page).
+    payload[0]["resolve_poisoned_results"] = bool(
+        d.get("poisoned", CFG.get("serp_resolve_poisoned", True)))
     if d.get("resolve_goto"):
         payload[0]["resolve_goto_urls"] = True
     if d.get("device") and not d.get("advanced"):
@@ -19766,8 +19783,9 @@ def serp_snippets(query, loc, limit=8):
     Google Business listing, the directories, the local press. One SERP call.
     (2026-08-13)
     """
+    # Background reading, not a rank: keeps the old price and speed.
     payload = [{"keyword": query, "location_name": loc, "language_code": "en",
-                "depth": 10}]
+                "depth": 10, "resolve_poisoned_results": False}]
     data = dfs_post("/serp/google/organic/live/regular", payload, timeout=18)
     task0 = ((data or {}).get("tasks") or [{}])[0] or {}
     if task0.get("status_code") not in (20000, None):
