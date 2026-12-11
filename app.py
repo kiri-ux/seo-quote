@@ -5452,7 +5452,8 @@ def ungrounded_qualifiers(service, core, vocab):
 
 
 def refill_dead_services(services, vols, typed, market_pool, market_vocab,
-                         markets, state, brand, cities, floor=None):
+                         markets, state, brand, cities, floor=None, domain="",
+                         hand_typed=None):
     """Refill service slots nobody searches from the market the build measured.
 
     swap_low_volume_services draws only on the client's own list, three swaps
@@ -5475,7 +5476,9 @@ def refill_dead_services(services, vols, typed, market_pool, market_vocab,
         return services, [], {}, {}
     keep = [x for x in services if x not in dead]
     _, added = backfill_services(keep, market_pool, len(dead) * 2, markets, state,
-                                 brand, vocab=set(market_vocab or []))
+                                 brand, vocab=set(market_vocab or []),
+                                 domain=domain,
+                                 typed=typed if hand_typed is None else hand_typed)
     terms = [a[0] for a in added]
     if not terms:
         return services, [], {}, {}
@@ -5528,7 +5531,8 @@ def refill_dead_services(services, vols, typed, market_pool, market_vocab,
 
 
 def backfill_services(services, candidates, want, markets=None, state="",
-                      brand="", vocab=None, tier="long_tail"):
+                      brand="", vocab=None, tier="long_tail", domain="",
+                      typed=None):
     """Refill slots the qualifier filter took back.
 
     Removing a service without replacing it shortens the grid, and the grid
@@ -5587,6 +5591,10 @@ def backfill_services(services, candidates, want, markets=None, state="",
         if not term or covered(term) or is_lookup_kw(term):
             continue
         if b and is_brand_term(term, brand):
+            continue
+        # THEIR NAME WORD ALONE IS THEIR NAME TOO. See drop_own_name_services.
+        if b and domain and names_brand_word(term, brand, domain,
+                                             vocab=list(typed or [])):
             continue
         if vocab and ungrounded_qualifiers(term, core, vocab):
             continue
@@ -6815,6 +6823,34 @@ def names_brand_word(term, brand, domain="", vocab=None):
            and w not in cities and w not in _BRAND_FILLER
            and w not in _SEED_SHAPE}
     return bool(own) and any(w in own for w in words(term))
+
+
+def drop_own_name_services(services, brand, domain, typed=None):
+    """Services the BUILD added that carry the client's own name word.
+
+    Runza Restaurant (runza.com) was quoted "runza menu" -- pulled from their
+    own site's keyword pool as "the market's own phrasing" -- because
+    is_brand_term wants every brand word and "restaurant" was absent, and
+    names_brand_word only guarded the ranked-keywords panel. A search for their
+    own name has nothing to sell, and its rank read is the least reliable one in
+    the quote (poisoned SERPs, 12/2026). Typed terms always stay and are the
+    vocab, so a name word the operator typed as a service is not a name.
+    Returns (keep, dropped). (2026-12-11, Kiri)
+    """
+    if not brand or not domain:
+        return list(services or []), []
+    typed_l = {str(x).strip().lower() for x in (typed or [])}
+    keep, dropped = [], []
+    for x in services or []:
+        n = str(x.get("service") or "").strip()
+        if n.lower() not in typed_l and names_brand_word(n, brand, domain,
+                                                         vocab=list(typed or [])):
+            dropped.append(n)
+        else:
+            keep.append(x)
+    if not keep:
+        return list(services or []), []
+    return keep, dropped
 
 
 _STRAY_PREP_RE = re.compile(r"^(?:(?:in|near|at|for|of|around|by|from)\s+)+"
@@ -10815,7 +10851,8 @@ def stage1b_refine(seeds, markets, state, brand, domain, business_desc,
             if pool_dropped and market_pool:
                 services, pool_added = backfill_services(
                     services, market_pool, len(pool_dropped), markets, state,
-                    brand, vocab=set(market_vocab or []))
+                    brand, vocab=set(market_vocab or []), domain=domain,
+                    typed=_typed)
                 # Anything the backfill brought in goes through the out-of-area
                 # filter like everything else. It is drawing from the same
                 # nationally-ranked pool that produced "state of california fire
@@ -10977,6 +11014,16 @@ def stage1b_refine(seeds, markets, state, brand, domain, business_desc,
             _final.append(_x)
         if services_deduped:
             services = _final
+        # TYPED MEANS TYPED. seeds_typed still holds the tool's own suggestions
+        # ("original runza sandwich", proposed because they rank for it), and one
+        # of those in the vocab would vouch for the very name word being tested.
+        _sug_l = {str(x).strip().lower() for x in (suggested or [])}
+        _hand_typed = [t for t in (seeds_typed or [])
+                       if str(t).strip().lower() not in _sug_l]
+        services, services_own_name = drop_own_name_services(
+            services, brand, domain, _hand_typed)
+        if services_own_name:
+            services = rebalance_tiers(services)
         if geo_dropped is None and geo_dropped2 is None:
             geo_dropped = None
         else:
@@ -11527,7 +11574,10 @@ def stage1b_refine(seeds, markets, state, brand, domain, business_desc,
             try:
                 services, _refill, _rv, _rpc = refill_dead_services(
                     services, vols, seeds_typed, market_pool, market_vocab,
-                    markets, state, brand, cities)
+                    markets, state, brand, cities, domain=domain,
+                    hand_typed=[t for t in (seeds_typed or [])
+                                if str(t).strip().lower() not in
+                                {str(x).strip().lower() for x in (suggested or [])}])
                 if _refill:
                     service_swaps = list(service_swaps or []) + _refill
                     vols.update(_rv)
@@ -11858,6 +11908,7 @@ def stage1b_refine(seeds, markets, state, brand, domain, business_desc,
             "business_desc_inferred": biz_inferred,
             "pins_refused": pins_refused,
             "services_deduped": services_deduped,
+            "services_own_name": services_own_name,
             "negatives_dropped": negatives_dropped,
             "negative_conflicts": negative_conflicts,
             "seeds_demoted": seeds_demoted,
