@@ -16716,6 +16716,34 @@ def api_acronym_serp():
     return jsonify({"results": out, "location": loc, "client_domain": dom})
 
 
+@app.route("/api/dfs_errors", methods=["GET", "POST"])
+@_json_error_guard
+def api_dfs_errors():
+    """DataForSEO's own log of refused calls (appendix/errors), so an "Invalid
+    Field" warning email can be traced to the field and request that caused it.
+    Read-only, costs nothing. (2026-12-21, 40501 on serp/task_post email)"""
+    d = request.get_json(silent=True) or {}
+    args = request.args
+    body = {"limit": min(int(d.get("limit") or args.get("limit") or 100), 1000),
+            "offset": int(d.get("offset") or args.get("offset") or 0)}
+    fn = d.get("function") or args.get("function")
+    if fn:
+        body["filtered_function"] = fn
+    since = d.get("since") or args.get("since")
+    if since:
+        body["datetime_from"] = since
+    with dfs_fresh():                    # a log, never a cached copy
+        data = dfs_post("/appendix/errors", [body], timeout=30)
+    rows = []
+    for t in (data.get("tasks") or []):
+        for r in (t.get("result") or []):
+            rows.append({k: r.get(k) for k in ("datetime", "function", "error_code",
+                                                  "error_message", "http_url",
+                                                  "http_method", "http_code",
+                                                  "http_response", "http_post")})
+    return jsonify({"count": len(rows), "errors": rows})
+
+
 @app.route("/api/serp_debug", methods=["POST"])
 @_json_error_guard
 def api_serp_debug():
