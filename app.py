@@ -12494,6 +12494,19 @@ _SERP_BLIND = {}
 _LIVE_GOTO_OK = [True]
 
 
+# location_name strings DataForSEO answered "40501 Invalid Field:
+# 'location_name'" for. Process-wide; a name it does not carry today it will
+# not carry in an hour. (2026-12-21)
+_SERP_BAD_LOC = set()
+
+
+def _note_bad_serp_loc(task0, loc):
+    msg = str((task0 or {}).get("status_message") or "")
+    if (str((task0 or {}).get("status_code")) == "40501"
+            and "location_name" in msg and loc and loc != country_name()):
+        _SERP_BAD_LOC.add(loc)
+
+
 def _live_serp_payload(kw, loc, depth):
     p = {"keyword": kw, "location_name": loc, "language_code": "en",
          "depth": depth,
@@ -12606,6 +12619,11 @@ def _serp_one(kw, domain_dom, markets, state, brand, top_n, deadline=None,
         pass
     if country_name() not in cands:
         cands.append(country_name())
+    # A location DataForSEO already refused is not asked again. Every keyword in
+    # a small-town batch walked the same dead names ("Cecilia,Kentucky", then
+    # "stephensburg,Kentucky"), one 40501 each, and DataForSEO emailed Kiri
+    # about the pile of Invalid Field errors. (2026-12-21)
+    cands = [c for c in cands if c not in _SERP_BAD_LOC] or [country_name()]
     payload = _live_serp_payload(kw, cands[0], depth)
     last_err = None
     for attempt in range(2):
@@ -12661,6 +12679,7 @@ def _serp_one(kw, domain_dom, markets, state, brand, top_n, deadline=None,
     # Walk the ladder only for an unusable LOCATION. Every other task error is
     # still an error: retrying it at the state would hide a real failure.
     used_loc = cands[0]
+    _note_bad_serp_loc(task0, used_loc)
     ci = 1
     while (str(task0.get("status_code")) == "40501"
            or "location" in str(task0.get("status_message") or "").lower()) and ci < len(cands):
@@ -12673,6 +12692,7 @@ def _serp_one(kw, domain_dom, markets, state, brand, top_n, deadline=None,
             data = _serp_get(_live_serp_payload(kw, used_loc, depth),
                              min(14, max(5, remaining - 1)), deadline)
             task0 = ((data or {}).get("tasks") or [{}])[0] or {}
+            _note_bad_serp_loc(task0, used_loc)
         except Exception as e:
             last_err = e
             task0 = {"status_code": 40501, "status_message": str(e)}
@@ -16714,38 +16734,6 @@ def api_acronym_serp():
     order = {t: i for i, t in enumerate(terms)}
     out.sort(key=lambda r: order.get(r["term"], 99))
     return jsonify({"results": out, "location": loc, "client_domain": dom})
-
-
-@app.route("/api/dfs_errors", methods=["GET", "POST"])
-@_json_error_guard
-def api_dfs_errors():
-    """DataForSEO's own log of refused calls (appendix/errors), so an "Invalid
-    Field" warning email can be traced to the field and request that caused it.
-    Read-only, costs nothing. (2026-12-21, 40501 on serp/task_post email)"""
-    d = request.get_json(silent=True) or {}
-    args = request.args
-    body = {"limit": min(int(d.get("limit") or args.get("limit") or 100), 1000),
-            "offset": int(d.get("offset") or args.get("offset") or 0)}
-    fn = d.get("function") or args.get("function")
-    if fn:
-        body["filtered_function"] = fn
-    since = d.get("since") or args.get("since")
-    if since:
-        body["datetime_from"] = since
-    with dfs_fresh():                    # a log, never a cached copy
-        data = dfs_post("/appendix/errors", [body], timeout=30)
-    rows = []
-    for t in (data.get("tasks") or []):
-        for r in (t.get("result") or []):
-            rows.append({k: r.get(k) for k in ("datetime", "function", "error_code",
-                                                  "error_message", "http_url",
-                                                  "http_method", "http_code",
-                                                  "http_response", "http_post")})
-    t0 = (data.get("tasks") or [{}])[0] or {}
-    return jsonify({"count": len(rows), "errors": rows,
-                    "status_code": t0.get("status_code") or data.get("status_code"),
-                    "status_message": t0.get("status_message")
-                    or data.get("status_message")})
 
 
 @app.route("/api/serp_debug", methods=["POST"])
