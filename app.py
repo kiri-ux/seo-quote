@@ -484,10 +484,9 @@ CFG = {
     # most live reads timed out, at ten times the cost the note above assumed.
     # 50 still catches the page 3-5 footholds that move the uplift (Media
     # Venue's 25/27/33; its 51 now reads as not ranking).
-    # 50 -> 30 (2026-12-16, Kiri). Google now wants a sign-in for page 4+, so
-    # DataForSEO returns 30 results max (their 12/16 email). Anything past 30
-    # already read as Not Found; asking for 30 keeps the labels honest.
-    "zero_ranking_top_n": 30,
+    # 50 -> 30 (2026-12-16) when Google capped logged-out SERPs at page 3, then
+    # 30 -> 50 (2026-12-21): DataForSEO restored full depth (their 12/18 email).
+    "zero_ranking_top_n": 50,
     "zero_ranking_frac": 0.10,
     # --- Brendan #5: TIERED zero-ranking. % of head terms NOT ranking in top-N
     # maps to a % uplift on the hard base. Each tier: [min_pct_not_ranking, uplift_pct].
@@ -981,9 +980,9 @@ CFG = {
     # So this is a GATE, not a strategy the operator can simply select: the
     # client has to already be within reach. Ooten Law clears it at 70% of
     # terms inside the top 50 and is the calibration for everything below.
-    # 50 -> 30 (2026-12-16): Google caps logged-out SERPs at page 3, so the
-    # first 5 pages can't be measured anymore. The 50% share is unchanged.
-    "perf_page_depth": 30,               # "the first 3 pages"
+    # 50 -> 30 (2026-12-16) for Google's page-3 cap, back to 50 (2026-12-21)
+    # once DataForSEO restored full depth (12/18 email).
+    "perf_page_depth": 50,               # "the first 5 pages"
     "perf_eligible_min_share": 0.5,      # of the terms actually MEASURED
     "perf_min_measured": 5,              # below this the share means nothing
     "perf_min_monthly_value": 10000,     # BE: minimum potential ranking value
@@ -1819,7 +1818,7 @@ def perf_eligibility(rows, site_rebuild=""):
     could not measure enough of it" are different answers and only one of them
     is about the client.
     """
-    depth = int(CFG.get("perf_page_depth", 30) or 30)
+    depth = int(CFG.get("perf_page_depth", 50) or 50)
     # A REBUILD ANSWERS THIS BEFORE THE RANK TABLE DOES. Brendan: "if they're
     # starting from scratch / not ranking we generally don't offer pay for
     # performance SEO because the time frame to results can be 6-12+ months."
