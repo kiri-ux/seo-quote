@@ -16741,7 +16741,11 @@ def api_dfs_errors():
                                                   "error_message", "http_url",
                                                   "http_method", "http_code",
                                                   "http_response", "http_post")})
-    return jsonify({"count": len(rows), "errors": rows})
+    t0 = (data.get("tasks") or [{}])[0] or {}
+    return jsonify({"count": len(rows), "errors": rows,
+                    "status_code": t0.get("status_code") or data.get("status_code"),
+                    "status_message": t0.get("status_message")
+                    or data.get("status_message")})
 
 
 @app.route("/api/serp_debug", methods=["POST"])
