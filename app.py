@@ -1522,6 +1522,10 @@ CFG = {
     "axis_city_volume_floor": 20,
     "axis_min_seeds_for_services": 8,
     "grid_max_cities": 5,             # cities crossed against each service
+    # A town Google holds no location for borrows the nearest town it does
+    # (within this many miles), then its county, before the whole state.
+    "fallback_city_miles": 30,
+    "fallback_city_tries": 2,
     # Markets whose demand counts toward total_volume, whether or not the grid
     # crosses them. See off_grid_volume.
     "volume_max_markets": 12,
@@ -4111,6 +4115,19 @@ def fetch_local_volume(terms, markets, state, national=False, cap=None):
                         # does not tell someone to retype a market under a name
                         # this call has just been refused on.
                         alt_tried[city] = alt
+                # NEAREST REAL PLACE BEFORE THE STATE. Cecilia KY (~500 people)
+                # isn't a Google Ads location, so it went straight to Kentucky
+                # statewide and "online banks" read ~1,600/mo for a town that
+                # size. Brendan caught it (2026-12-21, Kiri). Try the nearest
+                # town Google does carry, then the county, and only then the
+                # state.
+                for near in nearer_fallback_locations(city, city_st or state):
+                    try:
+                        _rows, _code = call(near)
+                        resolved_codes[city] = _code
+                        return _rows, near
+                    except Exception:
+                        continue
                 broader = (f"{city_st},{country_name()}" if city_st
                            else (f"{state},{country_name()}" if state
                                  else country_name()))
@@ -18234,6 +18251,77 @@ def us_location_names():
     except Exception:
         _LOCATIONS_CACHE["names"] = []
         return []
+
+
+def us_location_items():
+    """[(location_name, location_type)] for every US Google Ads location,
+    cached for the process. Empty on any failure."""
+    if _LOCATIONS_CACHE.get("items") is not None:
+        return _LOCATIONS_CACHE["items"]
+    try:
+        data = dfs_get("/keywords_data/google_ads/locations/us")
+        items = (data.get("tasks") or [{}])[0].get("result") or []
+        _LOCATIONS_CACHE["items"] = [
+            (it.get("location_name"), it.get("location_type") or "")
+            for it in items if it.get("location_name")]
+    except Exception:
+        _LOCATIONS_CACHE["items"] = []
+    return _LOCATIONS_CACHE["items"]
+
+
+def nearer_fallback_locations(market, state=""):
+    """Locations to try, in order, when Google has no location for a town:
+    the nearest towns it does carry (within fallback_city_miles), then the
+    town's county. The caller falls back to the state after these.
+
+    A statewide figure is the worst stand-in for a small town: Cecilia KY read
+    Kentucky's demand for every term (2026-12-21). The town next door is a far
+    better guess at that market's searches, and the county after it.
+    """
+    out = []
+    try:
+        city, st = parse_market(market, state)
+        abbr = _state_abbr(st or state)
+        if not city or not abbr or not is_domestic():
+            return out
+        st_full = _abbrev_to_state().get(abbr.lower(), "")
+        st_full = str(st_full).title() if st_full else ""
+        if not st_full:
+            return out
+        suffix = f",{st_full},{country_name()}".lower()
+        items = [(n, t) for n, t in us_location_items()
+                 if n.lower().endswith(suffix)]
+        if not items:
+            return out
+        here = city_coords(market, state)
+        own = city.strip().lower()
+        if here:
+            idx = _zip_index()
+            radius = float(CFG.get("fallback_city_miles", 30))
+            near = []
+            for n, t in items:
+                if t and t.lower() != "city":
+                    continue
+                bare = n.split(",")[0].strip()
+                if bare.lower() == own:
+                    continue
+                pt = idx.get((bare.lower(), abbr.upper()))
+                if not pt:
+                    continue
+                d = miles_between(here, pt)
+                if d <= radius:
+                    near.append((d, n))
+            near.sort()
+            out += [n for _d, n in near[:int(CFG.get("fallback_city_tries", 2))]]
+        co = county_of(market, state)
+        if co:
+            want = f"{co[0]}{suffix}"
+            hit = next((n for n, _t in items if n.lower() == want), None)
+            if hit:
+                out.append(hit)
+    except Exception:
+        return out
+    return out
 
 
 def validate_cities(cities, state):
